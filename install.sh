@@ -216,8 +216,8 @@ download_binary_asset() {
 
   step "下载 $arch 二进制 ..."
   log "  - URL: $url"
-  local tmp="/tmp/mpd2hls-$arch.$$"
-  rm -f "$tmp"
+  local tmp
+  tmp="$(mktemp "${TMPDIR:-/tmp}/mpd2hls-${arch}.XXXXXX")" || return 1
   if ! curl -fL --progress-bar -o "$tmp" "$url"; then
     rm -f "$tmp"
     error "下载失败，请检查网络或 GitHub 是否可访问"
@@ -273,8 +273,7 @@ download_manager_script() {
   local tag="${1:-$GH_RELEASE_TAG}"
   local url tmp
   url="$(installer_url "$tag")"
-  tmp="/tmp/mpd2hls-install.$$"
-  rm -f "$tmp"
+  tmp="$(mktemp "${TMPDIR:-/tmp}/mpd2hls-install.XXXXXX")" || return 1
   step "下载并校验最新管理脚本 ..."
   log "  - URL: $url"
   if ! curl -fL --progress-bar -o "$tmp" "$url" || ! validate_manager_script "$tmp"; then
@@ -306,7 +305,7 @@ init_env_file() {
   # 允许用户通过环境变量强制指定
   default_addr="${PANEL_ADDR:-$default_addr}"
 
-  $SUDO tee "$ENV_FILE" >/dev/null <<EOF
+  $SUDO tee "$ENV_FILE" >/dev/null <<EOF || return 1
 # ============================================================
 # mpd2hls 运行配置 (由 install.sh 生成)
 # 修改后执行: systemctl restart ${SERVICE_NAME}
@@ -375,14 +374,14 @@ MPD2HLS_SID_MISMATCH_ALLOW_SAME_IDX_MAX_DIFF_MS=800
 MPD2HLS_SID_MISMATCH_ADAPTIVE_MAX_DIFF_MS=2500
 MPD2HLS_REANCHOR_AFTER_SKIPS=0
 EOF
-  $SUDO chmod 600 "$ENV_FILE"
+  $SUDO chmod 600 "$ENV_FILE" || return 1
   log "  - 已写入并设置权限 600 ✅"
 }
 
 read_env_value() {
   local key="$1"
   [ -f "$ENV_FILE" ] || return 1
-  grep -E "^${key}=" "$ENV_FILE" 2>/dev/null | tail -1 | cut -d= -f2-
+  $SUDO grep -E "^[[:space:]]*${key}[[:space:]]*=" "$ENV_FILE" 2>/dev/null | tail -1 | cut -d= -f2-
 }
 
 set_env_value() {
@@ -495,7 +494,7 @@ migrate_legacy_service() {
   [ "$legacy_found" -eq 0 ] && return 0
 
   step "迁移旧服务 ${LEGACY_SERVICE_NAME}.service -> ${SERVICE_NAME}.service ..."
-  $SUDO systemctl disable --now "$LEGACY_SERVICE_NAME" >/dev/null 2>&1 || true
+  $SUDO systemctl disable --now "$LEGACY_SERVICE_NAME" >/dev/null 2>&1 || return 1
   $SUDO rm -f "$LEGACY_SERVICE_FILE" || return 1
   $SUDO systemctl daemon-reload || return 1
   $SUDO systemctl reset-failed "$LEGACY_SERVICE_NAME" >/dev/null 2>&1 || true
@@ -532,7 +531,9 @@ EOF
   fi
   $SUDO systemctl daemon-reload || return 1
   $SUDO systemctl enable "$SERVICE_NAME" >/dev/null 2>&1 || return 1
-  migrate_legacy_service || return 1
+  if [ "${1:-}" != "defer-legacy" ]; then
+    migrate_legacy_service || return 1
+  fi
   log "  - 已写入并启用开机自启 ✅"
 }
 
@@ -588,10 +589,12 @@ health_check_url() {
 }
 
 verify_service_health() {
-  local url attempt
+  local expected="${1:-}" url attempt response
   url="$(health_check_url)"
   for attempt in $(seq 1 10); do
-    if curl -kfsS --noproxy '*' --max-time 3 "$url" >/dev/null 2>&1; then
+    if response="$(curl -kfsS --noproxy '*' --max-time 3 "$url" 2>/dev/null)" &&
+       grep -Eq '"ok"[[:space:]]*:[[:space:]]*true' <<< "$response" &&
+       { [ -z "$expected" ] || grep -Eq "\"version\"[[:space:]]*:[[:space:]]*\"${expected//./\\.}\"" <<< "$response"; }; then
       log "  - 健康检查通过: $url ✅"
       return 0
     fi
@@ -623,21 +626,6 @@ verify_update_topology() {
     warn "  - 旧服务仍然存在: ${LEGACY_SERVICE_NAME}.service"
     return 1
   fi
-  verify_service_health
-}
-
-rollback_binary_update() {
-  local backup_path="$1"
-  warn "升级验证失败，开始回滚二进制..."
-  $SUDO systemctl stop "$SERVICE_NAME" 2>/dev/null || true
-  if [ -n "$backup_path" ] && [ -f "$backup_path" ]; then
-    $SUDO install -m 0755 "$backup_path" "$BIN_PATH"
-    $SUDO systemctl restart "$SERVICE_NAME" 2>/dev/null || true
-    warn "已恢复升级前二进制，请查看: journalctl -u ${SERVICE_NAME} -n 80 --no-pager"
-  else
-    warn "升级前没有可回滚的二进制，服务保持停止以避免运行未知版本"
-  fi
-  return 1
 }
 
 ensure_panel_database_login() {
@@ -791,63 +779,210 @@ do_install() {
   print_banner "$arch"
 }
 
-do_update_internal() {
-  local tag="${1:-$GH_RELEASE_TAG}"
-  local arch rollback_path="" staged_binary
-  log "全自动升级：迁移服务 + 更新二进制 + 健康验证（配置保留）"
-  prepare_dirs
-  [ -f "$ENV_FILE" ] || init_env_file
-  arch="$(detect_arch)"
-  [ "$arch" = "unknown" ] && error "无法识别架构: $(uname -m)"
-  tag="$(resolve_release_tag "$tag")"
-  log "锁定升级版本: ${tag}"
-  GH_RELEASE_TAG="$tag"
-  download_binary_asset "$arch" "$tag"
-  staged_binary="$DOWNLOADED_BINARY"
-  if [ -f "$BIN_PATH" ]; then
-    rollback_path="${BIN_PATH}.rollback.$(date +%Y%m%d-%H%M%S)"
-    $SUDO cp -a "$BIN_PATH" "$rollback_path"
+replace_update_file() {
+  local source="$1" destination="$2" mode="${3:-}" staged
+  staged="$($SUDO mktemp "${destination}.update.XXXXXX")" || return 1
+  if { if [ -n "$mode" ]; then
+         $SUDO install -m "$mode" -- "$source" "$staged"
+       else
+         $SUDO cp -a --remove-destination -- "$source" "$staged"
+       fi; } && $SUDO mv -fT -- "$staged" "$destination"; then
+    return 0
   fi
-  if ! $SUDO install -m 0755 "$staged_binary" "$BIN_PATH"; then
-    rm -f "$staged_binary"
-    rollback_binary_update "$rollback_path" || true
-    error "安装新二进制失败，已尝试恢复升级前版本"
-  fi
-  rm -f "$staged_binary"
-  log "  - 已安装到 $BIN_PATH ✅"
-  ensure_panel_database_login
-  if ! write_systemd_service || ! start_service || ! verify_update_topology; then
-    rollback_binary_update "$rollback_path"
-    return 1
-  fi
-  [ -z "$rollback_path" ] || $SUDO rm -f "$rollback_path"
-  log "✅ 全自动升级完成：${SERVICE_NAME}.service 正在独占面板端口"
-  $SUDO systemctl status "$SERVICE_NAME" --no-pager -n 5 || true
+  $SUDO rm -f -- "$staged"
+  return 1
 }
 
-do_update() {
+snapshot_update_files() {
+  local directory="$1" index=0 path
+  shift
+  mkdir -- "$directory" || return 1
+  for path in "$@"; do
+    if $SUDO test -e "$path" || $SUDO test -L "$path"; then
+      $SUDO cp -a -- "$path" "$directory/$index" || return 1
+    fi
+    index=$((index + 1))
+  done
+}
+
+restore_update_files() {
+  local directory="$1" index=0 status=0 path
+  shift
+  for path in "$@"; do
+    if $SUDO test -e "$directory/$index" || $SUDO test -L "$directory/$index"; then
+      replace_update_file "$directory/$index" "$path" || status=1
+    else
+      $SUDO rm -f -- "$path" || status=1
+    fi
+    index=$((index + 1))
+  done
+  return "$status"
+}
+
+sqlite_update_path() {
+  local url path
+  url="$(read_env_value PANEL_DATABASE_URL || true)"
+  url="${url#"${url%%[![:space:]]*}"}"
+  url="${url%"${url##*[![:space:]]}"}"
+  case "$url" in
+    \"*\"|\'*\') url="${url:1:${#url}-2}" ;;
+  esac
+  case "${url:-sqlite://./panel.db}" in
+    sqlite://:memory:) return 0 ;;
+    sqlite://*) path="${url#sqlite://}"; path="${path:-./panel.db}" ;;
+    *) return 0 ;;
+  esac
+  case "$path" in
+    /*) $SUDO realpath -m -- "$path" ;;
+    *) $SUDO realpath -m -- "$INSTALL_DIR/$path" ;;
+  esac
+}
+
+prepare_update_service() {
+  local source_exec="ExecStart=${INSTALL_DIR}/target/release/panel"
+  if ! $SUDO test -e "$SERVICE_FILE"; then
+    write_systemd_service defer-legacy
+    return $?
+  fi
+  if ! $SUDO grep -Fxq "ExecStart=$BIN_PATH" "$SERVICE_FILE"; then
+    if ! $SUDO grep -Fxq "$source_exec" "$SERVICE_FILE"; then
+      warn "现有服务的 ExecStart 与安装目录不匹配，请检查 $SERVICE_FILE"
+      return 1
+    fi
+    $SUDO awk -v old="$source_exec" -v new="ExecStart=$BIN_PATH" \
+      '$0 == old { $0 = new } { print }' "$SERVICE_FILE" > "$transaction_dir/service" || return 1
+    replace_update_file "$transaction_dir/service" "$SERVICE_FILE" 0644 || return 1
+  fi
+  $SUDO systemctl daemon-reload && $SUDO systemctl enable "$SERVICE_NAME" >/dev/null
+}
+
+restore_update() {
+  local unit index status=0
+  for unit in "${update_units[@]}"; do
+    if $SUDO systemctl is-active --quiet "$unit"; then
+      $SUDO systemctl stop "$unit" || return 1
+    fi
+  done
+  if [ "$update_units_changed" = 1 ]; then
+    $SUDO systemctl disable "$SERVICE_NAME" >/dev/null 2>&1 || status=1
+  fi
+  if [ "$update_files_changed" = 1 ]; then
+    restore_update_files "$transaction_dir/files" "${update_files[@]}" || status=1
+  fi
+  if [ "$update_database_ready" = 1 ]; then
+    restore_update_files "$transaction_dir/database" "${update_database[@]}" || status=1
+  fi
+  $SUDO systemctl daemon-reload || status=1
+  [ "$status" -eq 0 ] || return 1
+  for index in "${!update_units[@]}"; do
+    unit="${update_units[index]}"
+    if [ "$update_units_changed" = 1 ]; then
+      case "${update_enabled[index]}" in
+        enabled) $SUDO systemctl enable "$unit" >/dev/null || status=1 ;;
+        enabled-runtime) $SUDO systemctl enable --runtime "$unit" >/dev/null || status=1 ;;
+      esac
+    fi
+    if [ "${update_active[index]}" = 1 ]; then
+      $SUDO systemctl start "$unit" || status=1
+      $SUDO systemctl is-active --quiet "$unit" || status=1
+    fi
+  done
+  if [ "${update_active[0]}" = 1 ] || [ "${update_active[1]}" = 1 ]; then
+    verify_service_health || status=1
+  fi
+  return "$status"
+}
+
+finish_update() {
+  local result="$1"
+  [ -z "${DOWNLOADED_BINARY:-}" ] || rm -f -- "$DOWNLOADED_BINARY"
+  if [ "$result" -ne 0 ] && [ "$update_started" = 1 ]; then
+    warn "升级失败，恢复升级前的文件、服务和 SQLite 状态..."
+    if ! restore_update; then
+      warn "自动恢复未通过校验，备份保留在 $transaction_dir"
+      return "$result"
+    fi
+  fi
+  $SUDO rm -rf -- "$transaction_dir"
+  return "$result"
+}
+
+do_update_internal() (
+  local tag="${1:-$GH_RELEASE_TAG}" manager="${2:-}"
+  local arch transaction_dir update_lock_fd unit index database_path
+  local update_started=0 update_units_changed=0 update_files_changed=0 update_database_ready=0
+  local -a update_units=("$SERVICE_NAME" "$LEGACY_SERVICE_NAME") update_enabled=() update_active=()
+  local -a update_files=("$BIN_PATH" "$ENV_FILE" "$MANAGER_SCRIPT_PATH" "$SERVICE_FILE" "$LEGACY_SERVICE_FILE")
+  local -a update_database=()
+  log "全自动升级：暂存文件、切换服务并校验运行状态"
+  arch="$(detect_arch)"
+  [ "$arch" = "unknown" ] && error "无法识别架构: $(uname -m)"
+  tag="$(resolve_release_tag "$tag")" || return 1
+  log "锁定升级版本: ${tag}"
+  transaction_dir="$(mktemp -d)" || return 1
+  trap 'finish_update "$?"' EXIT
+  trap 'exit 130' INT
+  trap 'exit 143' TERM
+  trap 'exit 129' HUP
+  download_binary_asset "$arch" "$tag" || return 1
+  $SUDO mkdir -p -- "$INSTALL_DIR" || return 1
+  $SUDO touch -- "$INSTALL_DIR/.update.lock" || return 1
+  $SUDO chmod 0644 -- "$INSTALL_DIR/.update.lock" || return 1
+  exec {update_lock_fd}<"$INSTALL_DIR/.update.lock" || return 1
+  flock -n "$update_lock_fd" || error "已有升级在运行"
+
+  snapshot_update_files "$transaction_dir/files" "${update_files[@]}" || return 1
+  for index in "${!update_units[@]}"; do
+    unit="${update_units[index]}"
+    update_enabled[index]="$($SUDO systemctl is-enabled "$unit" 2>/dev/null || true)"
+    update_active[index]=0
+    if $SUDO systemctl is-active --quiet "$unit"; then
+      update_active[index]=1
+    fi
+  done
+
+  update_started=1
+  for index in "${!update_units[@]}"; do
+    if [ "${update_active[index]}" = 1 ]; then
+      $SUDO systemctl stop "${update_units[index]}" || return 1
+    fi
+  done
+  database_path="$(sqlite_update_path)" || return 1
+  if [ -n "$database_path" ]; then
+    update_database=("$database_path" "$database_path-wal" "$database_path-shm" "$database_path-journal")
+    snapshot_update_files "$transaction_dir/database" "${update_database[@]}" || return 1
+    update_database_ready=1
+  fi
+
+  update_files_changed=1
+  replace_update_file "$DOWNLOADED_BINARY" "$BIN_PATH" 0755 || return 1
+  init_env_file || return 1
+  update_units_changed=1
+  prepare_update_service || return 1
+  # Run migrations through normal startup so systemd supplies the configured user and environment.
+  $SUDO systemctl restart "$SERVICE_NAME" || return 1
+  verify_service_health "$(release_version "$tag")" || return 1
+  migrate_legacy_service || return 1
+  verify_update_topology || return 1
+  if [ -n "$manager" ]; then
+    replace_update_file "$manager" "$MANAGER_SCRIPT_PATH" 0755 || return 1
+  fi
+  log "✅ 全自动升级完成：${SERVICE_NAME}.service 正在独占面板端口"
+  $SUDO systemctl status "$SERVICE_NAME" --no-pager -n 5 || true
+)
+
+do_update() (
   local tag="${1:-$GH_RELEASE_TAG}"
   local manager_tmp
-  log "在线升级：先更新管理脚本，再升级服务和二进制"
-  prepare_basics
-  prepare_dirs
-  tag="$(resolve_release_tag "$tag")"
+  log "在线升级：校验管理脚本和二进制，服务就绪后提交"
+  prepare_basics || return 1
+  tag="$(resolve_release_tag "$tag")" || return 1
   log "锁定在线升级版本: ${tag}"
-  download_manager_script "$tag"
+  download_manager_script "$tag" || return 1
   manager_tmp="$DOWNLOADED_MANAGER_SCRIPT"
-  $SUDO install -m 0755 "$manager_tmp" "$MANAGER_SCRIPT_PATH"
-  rm -f "$manager_tmp"
-  log "  - 最新管理脚本已安装: $MANAGER_SCRIPT_PATH ✅"
-  INSTALL_DIR="$INSTALL_DIR" \
-    PANEL_PORT="$PANEL_PORT" \
-    PANEL_ADMIN_PATH="$PANEL_ADMIN_PATH" \
-    GH_REPO="$GH_REPO" \
-    GH_RELEASE_TAG="$tag" \
-    MPD2HLS_LATEST_TAG="${MPD2HLS_LATEST_TAG:-}" \
-    SYSTEMD_DIR="$SYSTEMD_DIR" \
-    MPD2HLS_INSTALLER_URL="${MPD2HLS_INSTALLER_URL:-}" \
-    bash "$MANAGER_SCRIPT_PATH" update-internal "$tag"
-}
+  trap 'rm -f -- "$manager_tmp"' EXIT
+  do_update_internal "$tag" "$manager_tmp"
+)
 
 do_uninstall() {
   echo -e "${RED}╔════════════════════════════════════════════╗${NC}"
@@ -998,7 +1133,7 @@ case "${1:-}" in
   install-armv7)      do_install armv7 "${2:-$GH_RELEASE_TAG}" ;;
   ip-port|ipport|public-bind) configure_ip_port_mode ;;
   update)             do_update "${2:-$GH_RELEASE_TAG}" ;;
-  update-internal)    do_update_internal "${2:-$GH_RELEASE_TAG}" ;;
+  update-internal)    do_update_internal "${2:-$GH_RELEASE_TAG}" "${3:-}" ;;
   start)              start_service ;;
   stop)               stop_service ;;
   restart)            stop_service; start_service ;;
