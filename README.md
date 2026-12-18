@@ -9,9 +9,12 @@
 [![Telegram](https://img.shields.io/badge/TG交流群-@GPT__858-26A5E4?logo=telegram)](https://t.me/GPT_858)
 
 </div>
-[img]https://img.111451444.xyz/files/QWdBRHhpWUFBdWcyS0ZVOpRwXit_hNdnFlOFHlskcHOmkKeSkb9vkGugYyZUREsN.png[/img]
-[img]https://img.111451444.xyz/files/QWdBRHF5WUFBdVdvS0ZVOp6Xp--XQhIPkeDqJXcWzfEO62uiVargbf71NeHOQqNv.png[/img]
-[img]https://img.111451444.xyz/files/QWdBRHBTVUFBbjJjTUZVOl9Fybi86B8RXQU1m3xp5JJOHRzCcWQ05NTVj4J6-Y42.png[/img]
+![image.png](https://img.111451444.xyz/files/QWdBRHhpWUFBdWcyS0ZVOpRwXit_hNdnFlOFHlskcHOmkKeSkb9vkGugYyZUREsN.png)
+
+![image.png](https://img.111451444.xyz/files/QWdBRHF5WUFBdVdvS0ZVOp6Xp--XQhIPkeDqJXcWzfEO62uiVargbf71NeHOQqNv.png)
+
+![image.png](https://img.111451444.xyz/files/QWdBRHBTVUFBbjJjTUZVOl9Fybi86B8RXQU1m3xp5JJOHRzCcWQ05NTVj4J6-Y42.png)
+
 ---
 
 ## 快速安装
