@@ -47,6 +47,7 @@ GH_REPO="${GH_REPO:-judy-gotv/MPD-HLS}"
 PANEL_LOGIN_USER=""
 PANEL_LOGIN_PASSWORD=""
 PANEL_LOGIN_NOTE=""
+SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" 2>/dev/null && pwd)"
 
 # GitHub Releases - latest 自动指向最新版本
 GH_RELEASE_TAG="${GH_RELEASE_TAG:-latest}"
@@ -66,12 +67,16 @@ resolve_release_tag() {
   if [ -n "${MPD2HLS_LATEST_TAG:-}" ] && { [ -z "$requested" ] || [ "$requested" = "latest" ]; }; then
     resolved="$MPD2HLS_LATEST_TAG"
   elif [ -z "$requested" ] || [ "$requested" = "latest" ]; then
-    step "解析 GitHub 最新稳定版本 ..." >&2
-    final_url="$(curl -fsSL --retry 3 --connect-timeout 10 --max-time 30 \
-      -o /dev/null -w '%{url_effective}' \
-      "https://github.com/${GH_REPO}/releases/latest")" || \
-      error "无法解析 GitHub latest 版本，现有服务未改动"
-    resolved="${final_url##*/}"
+    if [ -f "${SCRIPT_DIR}/VERSION" ]; then
+      IFS= read -r resolved < "${SCRIPT_DIR}/VERSION" || true
+    else
+      step "解析 GitHub 最新稳定版本 ..." >&2
+      final_url="$(curl -fsSL --retry 3 --connect-timeout 10 --max-time 30 \
+        -o /dev/null -w '%{url_effective}' \
+        "https://github.com/${GH_REPO}/releases/latest")" || \
+        error "无法解析 GitHub latest 版本，现有服务未改动"
+      resolved="${final_url##*/}"
+    fi
   else
     resolved="$(release_tag_path "$requested")"
   fi
@@ -203,6 +208,11 @@ prepare_dirs() {
   step "准备目录 $INSTALL_DIR ..."
   $SUDO mkdir -p "$INSTALL_DIR"
   $SUDO chmod 755 "$INSTALL_DIR"
+  if [ -f "${SCRIPT_DIR}/fonts/DFPHeiMedium-B5.ttf" ]; then
+    $SUDO install -d -m 0755 "${INSTALL_DIR}/fonts"
+    $SUDO install -m 0644 "${SCRIPT_DIR}/fonts/DFPHeiMedium-B5.ttf" "${INSTALL_DIR}/fonts/DFPHeiMedium-B5.ttf"
+    log "  - 字幕字体已安装"
+  fi
   log "  - $INSTALL_DIR ✅"
 }
 
@@ -210,17 +220,38 @@ prepare_dirs() {
 download_binary_asset() {
   local arch="$1"
   local tag="${2:-$GH_RELEASE_TAG}"
-  local url expected_version binary_version actual_version
+  local url expected_version binary_version actual_version asset_name local_asset expected_sum actual_sum
   url="$(arch_url "$arch" "$tag")"
   [ -z "$url" ] && error "不支持的架构: $arch"
+  case "$arch" in
+    amd64) asset_name="mpd2hls" ;;
+    arm64) asset_name="mpd2hls-aarch64" ;;
+    armv7) asset_name="mpd2hls-armv7" ;;
+    *) error "不支持的架构: $arch" ;;
+  esac
 
-  step "下载 $arch 二进制 ..."
-  log "  - URL: $url"
+  step "准备 $arch 二进制 ..."
   local tmp
   tmp="$(mktemp "${TMPDIR:-/tmp}/mpd2hls-${arch}.XXXXXX")" || return 1
-  if ! curl -fL --progress-bar -o "$tmp" "$url"; then
-    rm -f "$tmp"
-    error "下载失败，请检查网络或 GitHub 是否可访问"
+  local_asset="${SCRIPT_DIR}/${asset_name}"
+  if [ -f "$local_asset" ]; then
+    if [ -f "${SCRIPT_DIR}/SHA256SUMS" ]; then
+      expected_sum="$(awk -v name="$asset_name" '$2 == name { print $1; exit }' "${SCRIPT_DIR}/SHA256SUMS")"
+      actual_sum="$(sha256sum "$local_asset" | awk '{ print $1 }')"
+      if [ -z "$expected_sum" ] || [ "$actual_sum" != "$expected_sum" ]; then
+        rm -f "$tmp"
+        error "本地二进制 SHA256 校验失败: ${asset_name}"
+      fi
+    fi
+    cp -- "$local_asset" "$tmp"
+    log "  - 使用本地发布包: $local_asset"
+  else
+    step "从 GitHub Release 获取 $arch 二进制 ..."
+    log "  - URL: $url"
+    if ! curl -fL --progress-bar -o "$tmp" "$url"; then
+      rm -f "$tmp"
+      error "下载失败，请检查网络或 GitHub 是否可访问"
+    fi
   fi
   log "  - 已下载: $(du -h "$tmp" | cut -f1) -> $tmp"
 
