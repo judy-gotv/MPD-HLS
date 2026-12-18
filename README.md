@@ -9,18 +9,9 @@
 [![Telegram](https://img.shields.io/badge/TG交流群-@GPT__858-26A5E4?logo=telegram)](https://t.me/GPT_858)
 
 </div>
-
-
-![image.png](https://img.111451444.xyz/files/QWdBREZ3Y0FBbThMR0VROgAzodnW-XKJmhFdhfhC7traxIErDTau3D7kH6g6Ogxw.png)
-![image.png](https://img.111451444.xyz/files/QWdBRDV3WUFBaVVfR0VROnhDrm2M3NAY7nK1sIj80G1hyKkveFhna7ng-b7Ur0or.png)
-![image.png](https://img.111451444.xyz/files/QWdBRGNBY0FBckNuR1VROpnF2jNRQgiZD67VUUybwI9Sg49TKaxHmPWT4rgdDzd6.png)
-![image.png](https://img.111451444.xyz/files/QWdBRGJnY0FBckNuR1VROk9gapnpudyymkSl6vaPOH3HNPemWxKsOYoSOjcgX47T.png)
-![image.png](https://img.111451444.xyz/files/QWdBREdBY0FBbThMR0VROnHXIHS2Ma1ArSt67xv8539Fij600jfOLWe8G7od14_z.png)
-![image.png](https://img.111451444.xyz/files/QWdBREdnY0FBbThMR0VROrCuANfwaPuxxj5ZCeAuZg2a8kJw2Pa2jIFzPJE-OUIC.png)
-![image.png](https://img.111451444.xyz/files/QWdBRDZBWUFBaVVfR0VROpwMIqCgzqAPDoPiVXlQ1wTEE8LWUH31cEU9CdeZSPuF.png)
-![image.png](https://img.111451444.xyz/files/QWdBRGJ3Y0FBckNuR1VROo_dV1vLs97uYEM4Omftwo2T8CYNSIbHFiT_opgzB0bF.png)
-![image.png](https://img.111451444.xyz/files/QWdBREdRY0FBbThMR0VROqN18wGaNaHGm8HwK_5dSIQuiRsI0Gw-kwZQljJpDFES.png)
-![image.png](https://img.111451444.xyz/files/QWdBRDZRWUFBaVVfR0VROmIPgo4J5b_T2q2RQqBXw6F0GuAZU9XxIqh9GJtZ-FQ_.png)
+![image.png](https://img.111451444.xyz/files/QWdBRHhpWUFBdWcyS0ZVOpRwXit_hNdnFlOFHlskcHOmkKeSkb9vkGugYyZUREsN.png)
+![image.png](https://img.111451444.xyz/files/QWdBRHF5WUFBdVdvS0ZVOp6Xp--XQhIPkeDqJXcWzfEO62uiVargbf71NeHOQqNv.png)
+![image.png](https://img.111451444.xyz/files/QWdBRHBTVUFBbjJjTUZVOl9Fybi86B8RXQU1m3xp5JJOHRzCcWQ05NTVj4J6-Y42.png)
 
 
 ---
